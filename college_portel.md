@@ -1,7 +1,7 @@
 # College Portal — Architecture (Portfolio & Learning Edition)
 
 > Role-based college management API and React frontend for a fresher backend engineer portfolio.  
-> Demonstrates FastAPI, async SQLAlchemy, JWT + RBAC, and free-tier deployment — without enterprise infrastructure.  
+> Demonstrates FastAPI, async SQLAlchemy, JWT + OAuth2 (Google/Apple), Firebase FCM, RBAC, and free-tier deployment.  
 > **Timeline:** Backend — 6 weeks · Frontend — 5 weeks · **Total:** ~11 weeks
 
 ---
@@ -14,15 +14,16 @@
 4. [Request Flow](#4-request-flow)
 5. [Backend Design](#5-backend-design)
 6. [Authentication & Authorization](#6-authentication--authorization)
-7. [File Uploads](#7-file-uploads)
-8. [Database Design](#8-database-design)
-9. [API Surface](#9-api-surface)
-10. [Frontend Design](#10-frontend-design)
-11. [Deployment Architecture](#11-deployment-architecture)
-12. [Docker Setup](#12-docker-setup)
-13. [CI/CD Setup](#13-cicd-setup)
-14. [Development Roadmap](#14-development-roadmap)
-15. [Resume-Worthy Project Description](#15-resume-worthy-project-description)
+7. [Notifications & Firebase FCM](#7-notifications--firebase-fcm)
+8. [File Uploads](#8-file-uploads)
+9. [Database Design](#9-database-design)
+10. [API Surface](#10-api-surface)
+11. [Frontend Design](#11-frontend-design)
+12. [Deployment Architecture](#12-deployment-architecture)
+13. [Docker Setup](#13-docker-setup)
+14. [CI/CD Setup](#14-cicd-setup)
+15. [Development Roadmap](#15-development-roadmap)
+16. [Resume-Worthy Project Description](#16-resume-worthy-project-description)
 
 ---
 
@@ -43,8 +44,9 @@ Auth → Users → Departments → Courses → Attendance → Marks → Notifica
 | Router → Service → DB | Easy to explain in interviews; one place for business logic |
 | Single PostgreSQL (Neon) | One connection string; no read/write routing |
 | Stateless JWT | No Redis; refresh tokens stored in DB if needed |
+| OAuth2 social login | Google + Apple ID tokens verified on backend; app issues own JWT |
 | Cloudinary for files | Free tier; no S3 presigned URL complexity |
-| Sync notifications | Create DB rows on write; no Celery/Redis |
+| In-app + push notifications | DB row for history; Firebase FCM for device push (no Celery) |
 | Monorepo, two deployables | Backend on Render, frontend on Vercel — both free |
 
 **Tech stack:**
@@ -53,10 +55,12 @@ Auth → Users → Departments → Courses → Attendance → Marks → Notifica
 |-------|------------|
 | Backend | Python 3.12+, FastAPI, SQLAlchemy 2.0 Async, Alembic, Pydantic v2, PyJWT |
 | Database | PostgreSQL (Neon) |
+| Auth | Email/password JWT + OAuth2 (Google, Apple Sign In) |
+| Push notifications | Firebase Cloud Messaging (FCM) via Firebase Admin SDK |
 | Frontend | React 18, TypeScript, Vite, React Router, TanStack Query, Axios |
 | Files | Cloudinary |
 | Containers | Docker (local dev + Render deploy) |
-| Hosting | Vercel (frontend) + Render (backend) + Neon (DB) |
+| Hosting | Vercel (frontend) + Render (backend) + Neon (DB) + Firebase (free) |
 
 ---
 
@@ -91,6 +95,8 @@ Every item below appeared in the previous “enterprise” plan. For a single-de
 - FastAPI with async endpoints
 - SQLAlchemy 2.0 async + Alembic migrations
 - JWT access + refresh tokens
+- OAuth2 login (Google + Apple) alongside email/password
+- Firebase FCM push notifications
 - RBAC (Admin, Student, Professor)
 - Pydantic v2 request/response validation
 - Docker Compose for local Postgres
@@ -106,6 +112,12 @@ Every item below appeared in the previous “enterprise” plan. For a single-de
 flowchart TB
     subgraph Client["Client — React (Vercel)"]
         WEB["Single SPA<br/>Role-based routes"]
+        FCM_SDK["Firebase JS SDK<br/>FCM token registration"]
+    end
+
+    subgraph IdP["Identity Providers"]
+        GOOG["Google OAuth2"]
+        APPL["Apple Sign In"]
     end
 
     subgraph API["Backend — FastAPI (Render)"]
@@ -117,22 +129,30 @@ flowchart TB
     subgraph Data["Data & Storage"]
         PG["Neon PostgreSQL"]
         CLD["Cloudinary"]
+        FCM["Firebase FCM"]
     end
 
+    WEB -->|ID token| ROUTER
+    GOOG & APPL -.->|token from client| WEB
     WEB -->|HTTPS + JWT| ROUTER
+    FCM_SDK -->|register token| ROUTER
     SVC --> PG
     SVC -->|Upload avatar/docs| CLD
+    SVC -->|push on notify| FCM
+    FCM -->|device push| WEB
 ```
 
 ### Layer Responsibilities
 
 | Layer | Responsibility |
 |-------|----------------|
-| **React SPA** | Login, role guards, forms, tables, TanStack Query caching |
+| **React SPA** | Email + OAuth login, role guards, FCM token registration, TanStack Query |
+| **Google / Apple** | Client-side OAuth; backend verifies ID tokens only |
 | **API Routers** | HTTP, validation, auth dependencies, call services |
-| **Services** | Business rules, DB queries, commits |
-| **PostgreSQL** | All persistent data |
+| **Services** | Business rules, DB queries, notification + FCM dispatch |
+| **PostgreSQL** | Users, OAuth links, notifications, FCM device tokens |
 | **Cloudinary** | Profile images and uploaded documents |
+| **Firebase FCM** | Push delivery to web/mobile devices |
 
 ---
 
@@ -205,7 +225,7 @@ college-portal/
 │   │   │   ├── deps.py         # DB session, current user, role guards
 │   │   │   └── v1/
 │   │   │       ├── router.py   # Aggregates all v1 routes
-│   │   │       ├── auth.py
+│   │   │       ├── auth.py             # login, refresh, oauth/google, oauth/apple
 │   │   │       ├── users.py
 │   │   │       ├── departments.py
 │   │   │       ├── courses.py
@@ -235,14 +255,19 @@ college-portal/
 │   │   │   └── notification.py
 │   │   ├── services/
 │   │   │   ├── auth_service.py
+│   │   │   ├── oauth_service.py        # Google + Apple token verify, account link
 │   │   │   ├── user_service.py
 │   │   │   ├── department_service.py
 │   │   │   ├── course_service.py
 │   │   │   ├── attendance_service.py
 │   │   │   ├── mark_service.py
 │   │   │   ├── profile_service.py
-│   │   │   ├── notification_service.py
+│   │   │   ├── notification_service.py # DB row + FCM push
 │   │   │   └── upload_service.py
+│   │   ├── integrations/
+│   │   │   ├── google_oauth.py         # verify Google ID token
+│   │   │   ├── apple_oauth.py          # verify Apple identity token
+│   │   │   └── firebase_client.py      # FCM send via Admin SDK
 │   │   ├── core/
 │   │   │   ├── config.py       # pydantic-settings
 │   │   │   ├── security.py     # JWT, password hashing
@@ -380,11 +405,165 @@ async def list_users(user: User = Depends(require_role(UserRole.ADMIN))): ...
 - Student endpoints filter by `user.id` — never trust client-sent `student_id`.
 - Professor endpoints verify `course.professor_id == user.id`.
 
+### 6.3 OAuth2 — Google Sign-In
+
+**Pattern:** Frontend obtains a Google **ID token** (not access token for Google APIs). Backend verifies it and issues **app JWT** — same session model as email login.
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant FE as React
+    participant G as Google
+    participant API as FastAPI
+    participant OAuth as oauth_service
+    participant DB as PostgreSQL
+
+    U->>FE: Click "Sign in with Google"
+    FE->>G: Google Identity Services popup
+    G-->>FE: ID token (JWT)
+    FE->>API: POST /auth/oauth/google { id_token }
+    API->>OAuth: verify_google_token(id_token)
+    OAuth->>G: Verify aud, iss, exp via google-auth library
+    OAuth->>DB: find oauth_accounts OR users by email
+    alt New user
+        OAuth->>DB: INSERT user + oauth_account (role=student default)
+    else Existing user
+        OAuth->>DB: link oauth_account if missing
+    end
+    OAuth->>OAuth: issue app access + refresh JWT
+    OAuth-->>FE: { access_token, refresh_token, role }
+```
+
+**Rules:**
+
+- Verify `aud` matches `GOOGLE_CLIENT_ID`.
+- Require verified email from Google payload.
+- `password_hash` is **nullable** for OAuth-only accounts.
+- One user can link Google **and** Apple if emails match (admin configurable later).
+
+### 6.4 OAuth2 — Apple Sign-In
+
+**Pattern:** Same as Google — frontend gets Apple **identity token**, backend verifies with Apple's JWKS, issues app JWT.
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant FE as React
+    participant A as Apple
+    participant API as FastAPI
+    participant OAuth as oauth_service
+    participant DB as PostgreSQL
+
+    U->>FE: Click "Sign in with Apple"
+    FE->>A: Apple JS SDK / redirect
+    A-->>FE: identity token + optional user name (first login only)
+    FE->>API: POST /auth/oauth/apple { id_token, full_name? }
+    API->>OAuth: verify_apple_token(id_token)
+    OAuth->>A: Fetch JWKS, verify iss, aud, exp
+    OAuth->>DB: find by apple sub or email
+    OAuth->>OAuth: issue app JWT pair
+    OAuth-->>FE: tokens + profile
+```
+
+**Apple-specific notes:**
+
+- Apple may hide email (`privaterelay@icloud.com`) — store `provider_user_id` (Apple `sub`) as primary lookup.
+- Name is only sent on **first** authorization; persist immediately.
+- Requires Apple Developer account (free for Sign in with Apple on web).
+- Configure Services ID + redirect URI in Apple Developer Console.
+
+### 6.5 OAuth Account Linking (Database)
+
+| Table | Purpose |
+|-------|---------|
+| `users` | Core account; `password_hash` nullable if OAuth-only |
+| `oauth_accounts` | Links `user_id` to `provider` + `provider_user_id` |
+
+See [§9.4](#94-oauth--fcm-tables) for schema.
+
 ---
 
-## 7. File Uploads
+## 7. Notifications & Firebase FCM
 
-### 7.1 Flow (Cloudinary)
+### 7.1 Overview
+
+Notifications use a **dual delivery** model — simple enough for a portfolio, realistic for interviews:
+
+| Channel | Purpose |
+|---------|---------|
+| **PostgreSQL `notifications` table** | In-app feed, read/unread, history |
+| **Firebase FCM** | Browser push (and future mobile) |
+
+No Celery or Redis queue. When a notification is created, the service inserts a DB row and calls FCM **synchronously** (or `asyncio.create_task` so the HTTP response is not blocked).
+
+```mermaid
+sequenceDiagram
+    participant P as Professor Portal
+    participant API as FastAPI
+    participant NS as notification_service
+    participant DB as PostgreSQL
+    participant FCM as Firebase FCM
+    participant ST as Student Browser
+
+    P->>API: POST /marks (marks published)
+    API->>NS: notify_user(student_id, title, body)
+    NS->>DB: INSERT notification
+    NS->>DB: SELECT fcm_device_tokens WHERE user_id
+    NS->>FCM: send_multicast(tokens, payload)
+    FCM-->>ST: Push notification
+    ST->>API: GET /notifications (in-app list)
+```
+
+### 7.2 FCM Token Registration
+
+1. Frontend initializes Firebase SDK with web config (`VITE_FIREBASE_*`).
+2. User grants notification permission → FCM returns device token.
+3. Frontend sends token to backend: `POST /notifications/devices { token, device_type: "web" }`.
+4. Backend upserts into `fcm_device_tokens` (unique per user + token).
+5. On logout, frontend calls `DELETE /notifications/devices/{token}`.
+
+### 7.3 Backend — Firebase Admin SDK
+
+- Use **firebase-admin** Python package.
+- Credentials via `FIREBASE_CREDENTIALS_JSON` env var (JSON string) or path to service account file locally.
+- **Never commit** service account JSON — add to `.gitignore`.
+- Health check: skip FCM ping if credentials unset (local dev without Firebase).
+
+```python
+# app/integrations/firebase_client.py — conceptual
+async def send_push(tokens: list[str], title: str, body: str, data: dict) -> None:
+    if not settings.firebase_credentials_json:
+        return  # dev mode: in-app only
+    messaging.send_multicast(...)
+```
+
+### 7.4 Notification Triggers (MVP)
+
+| Event | Recipient | Example message |
+|-------|-----------|-----------------|
+| Marks entered/updated | Student | "Your CS101 midterm score is published" |
+| Attendance marked absent | Student | "Marked absent for CS101 on 2026-06-20" |
+| Admin announcement | All / role | "Semester registration opens Monday" |
+
+### 7.5 Frontend — Firebase Setup
+
+```
+frontend/src/
+├── lib/
+│   └── firebase.ts              # initializeApp, getMessaging
+├── hooks/
+│   └── useFcmToken.ts           # permission + register token with API
+└── public/
+    └── firebase-messaging-sw.js # service worker for background push
+```
+
+**Vercel:** FCM web push requires HTTPS — satisfied on Vercel preview/production.
+
+---
+
+## 8. File Uploads
+
+### 8.1 Flow (Cloudinary)
 
 ```mermaid
 sequenceDiagram
@@ -419,9 +598,9 @@ sequenceDiagram
 
 ---
 
-## 8. Database Design
+## 9. Database Design
 
-### 8.1 Entity Relationship Diagram
+### 9.1 Entity Relationship Diagram
 
 ```mermaid
 erDiagram
@@ -435,6 +614,8 @@ erDiagram
     STUDENT_PROFILES ||--o{ ENROLLMENTS : enrolled_in
     ENROLLMENTS ||--o{ ATTENDANCE : tracked
     ENROLLMENTS ||--o{ MARKS : graded
+    USERS ||--o{ OAUTH_ACCOUNTS : linked_via
+    USERS ||--o{ FCM_DEVICE_TOKENS : registers
     USERS ||--o{ NOTIFICATIONS : receives
 
     ROLES {
@@ -449,6 +630,20 @@ erDiagram
         uuid department_id FK
         boolean is_active
         timestamp created_at
+    }
+    OAUTH_ACCOUNTS {
+        uuid id PK
+        uuid user_id FK
+        enum provider
+        string provider_user_id
+        timestamp created_at
+    }
+    FCM_DEVICE_TOKENS {
+        uuid id PK
+        uuid user_id FK
+        string token UK
+        string device_type
+        timestamp last_used_at
     }
     DEPARTMENTS {
         uuid id PK
@@ -501,11 +696,12 @@ erDiagram
         string title
         string message
         boolean is_read
+        string type
         timestamp created_at
     }
 ```
 
-### 8.2 Table Relationships
+### 9.2 Table Relationships
 
 | Relationship | Type | Notes |
 |--------------|------|-------|
@@ -518,9 +714,11 @@ erDiagram
 | `student_profiles` + `courses` → `enrollments` | N:M via join | Unique `(student_id, course_id, academic_year)` |
 | `enrollments` → `attendance` | 1:N | Unique `(enrollment_id, date)` |
 | `enrollments` → `marks` | 1:N | Multiple exam types per enrollment |
-| `users` → `notifications` | 1:N | In-app notifications only |
+| `users` → `notifications` | 1:N | In-app notification feed |
+| `users` → `oauth_accounts` | 1:N | Google and/or Apple links |
+| `users` → `fcm_device_tokens` | 1:N | Multiple devices per user |
 
-### 8.3 Recommended Indexes
+### 9.3 Recommended Indexes
 
 | Table | Index | Reason |
 |-------|-------|--------|
@@ -537,8 +735,37 @@ erDiagram
 | `attendance` | `(enrollment_id, date)` | Date-range reports |
 | `marks` | `(enrollment_id)` | Student result sheet |
 | `notifications` | `(user_id, is_read, created_at DESC)` | Unread feed |
+| `oauth_accounts` | `UNIQUE (provider, provider_user_id)` | OAuth lookup |
+| `oauth_accounts` | `(user_id)` | List linked providers |
+| `fcm_device_tokens` | `UNIQUE (token)` | Upsert on register |
+| `fcm_device_tokens` | `(user_id)` | Send push to all devices |
 
-### 8.4 Supporting Tables
+### 9.4 OAuth & FCM Tables
+
+```sql
+CREATE TYPE oauth_provider AS ENUM ('google', 'apple');
+
+CREATE TABLE oauth_accounts (
+    id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id           UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    provider          oauth_provider NOT NULL,
+    provider_user_id  VARCHAR(255) NOT NULL,
+    created_at        TIMESTAMPTZ DEFAULT now(),
+    UNIQUE (provider, provider_user_id)
+);
+
+CREATE TABLE fcm_device_tokens (
+    id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id       UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token         VARCHAR(512) NOT NULL UNIQUE,
+    device_type   VARCHAR(32) DEFAULT 'web',
+    last_used_at  TIMESTAMPTZ DEFAULT now(),
+    created_at    TIMESTAMPTZ DEFAULT now()
+);
+CREATE INDEX idx_fcm_tokens_user ON fcm_device_tokens(user_id);
+```
+
+### 9.5 Supporting Tables
 
 ```sql
 -- Optional: refresh token storage (no Redis)
@@ -555,28 +782,33 @@ CREATE INDEX idx_refresh_tokens_user ON refresh_tokens(user_id);
 
 ---
 
-## 9. API Surface
+## 10. API Surface
 
-### 9.1 URL Convention
+### 10.1 URL Convention
 
 ```
-/api/v1/auth/...           # Login, refresh (public)
-/api/v1/users/...          # Admin user management
-/api/v1/departments/...    # Admin
-/api/v1/courses/...        # Admin CRUD; professor/student read
-/api/v1/attendance/...     # Professor write; student/admin read
-/api/v1/marks/...          # Professor write; student read own
-/api/v1/profile/...        # Student self-service
-/api/v1/notifications/...  # Authenticated users
-/api/v1/uploads/...        # Avatar upload
-/api/v1/health             # Public health check
+/api/v1/auth/...              # Login, refresh, OAuth (public)
+/api/v1/auth/oauth/google     # Google ID token exchange
+/api/v1/auth/oauth/apple      # Apple identity token exchange
+/api/v1/users/...             # Admin user management
+/api/v1/departments/...       # Admin
+/api/v1/courses/...           # Admin CRUD; professor/student read
+/api/v1/attendance/...        # Professor write; student/admin read
+/api/v1/marks/...             # Professor write; student read own
+/api/v1/profile/...           # Student self-service
+/api/v1/notifications/...     # In-app feed + read status
+/api/v1/notifications/devices # FCM token register / unregister
+/api/v1/uploads/...           # Avatar upload
+/api/v1/health                # Public health check
 ```
 
-### 9.2 Endpoint Map
+### 10.2 Endpoint Map
 
 | Module | Method | Path | Role |
 |--------|--------|------|------|
 | Auth | POST | `/auth/login` | Public |
+| Auth | POST | `/auth/oauth/google` | Public |
+| Auth | POST | `/auth/oauth/apple` | Public |
 | Auth | POST | `/auth/refresh` | Public |
 | Auth | POST | `/auth/logout` | Auth |
 | Users | GET/POST/PATCH/DELETE | `/users` | Admin |
@@ -593,13 +825,15 @@ CREATE INDEX idx_refresh_tokens_user ON refresh_tokens(user_id);
 | Profile | GET/PATCH | `/profile` | Student |
 | Uploads | POST | `/uploads/avatar` | Student |
 | Notifications | GET/PATCH | `/notifications` | Auth |
+| Notifications | POST | `/notifications/devices` | Auth |
+| Notifications | DELETE | `/notifications/devices/{token}` | Auth |
 | Health | GET | `/health` | Public |
 
 ---
 
-## 10. Frontend Design
+## 11. Frontend Design
 
-### 10.1 Folder Structure
+### 11.1 Folder Structure
 
 ```
 frontend/src/
@@ -607,22 +841,26 @@ frontend/src/
 ├── App.tsx
 ├── api/
 │   ├── client.ts             # Axios instance + interceptors
-│   ├── auth.ts
+│   ├── auth.ts               # login + oauth/google + oauth/apple
 │   ├── users.ts
 │   ├── departments.ts
 │   ├── courses.ts
 │   ├── attendance.ts
 │   ├── marks.ts
 │   ├── profile.ts
-│   └── notifications.ts
+│   └── notifications.ts      # feed + FCM device register
 ├── components/
 │   ├── Layout.tsx
 │   ├── Sidebar.tsx
 │   ├── ProtectedRoute.tsx
 │   ├── DataTable.tsx
-│   └── FileUpload.tsx
+│   ├── FileUpload.tsx
+│   ├── GoogleSignInButton.tsx
+│   └── AppleSignInButton.tsx
+├── lib/
+│   └── firebase.ts           # Firebase app + messaging init
 ├── pages/
-│   ├── LoginPage.tsx
+│   ├── LoginPage.tsx         # email + Google + Apple buttons
 │   ├── admin/
 │   │   ├── UsersPage.tsx
 │   │   ├── DepartmentsPage.tsx
@@ -637,7 +875,8 @@ frontend/src/
 │       ├── MarkEntryPage.tsx
 │       └── AttendancePage.tsx
 ├── hooks/
-│   └── useAuth.ts
+│   ├── useAuth.ts
+│   └── useFcmToken.ts        # permission, token, register with API
 ├── context/
 │   └── AuthContext.tsx
 ├── types/
@@ -646,9 +885,12 @@ frontend/src/
 │   └── index.tsx
 └── utils/
     └── format.ts
+
+frontend/public/
+└── firebase-messaging-sw.js    # FCM background handler
 ```
 
-### 10.2 Conventions
+### 11.2 Conventions
 
 | Choice | Why |
 |--------|-----|
@@ -657,8 +899,9 @@ frontend/src/
 | **`pages/` by role** | Simple; no micro-frontends |
 | **`ProtectedRoute`** | Redirect to login; check `user.role` |
 | **No Redux/Zustand** | Auth in Context; everything else from Query |
+| **Firebase messaging SW** | Required for web push when tab is in background |
 
-### 10.3 Auth on Frontend
+### 11.3 Auth on Frontend
 
 ```typescript
 // api/client.ts — simplified
@@ -677,11 +920,34 @@ Role-based routing:
 </Route>
 ```
 
+### 11.4 OAuth on Frontend
+
+```typescript
+// Google — @react-oauth/google or GIS script
+const loginWithGoogle = async (credentialResponse) => {
+  const { data } = await api.post('/auth/oauth/google', {
+    id_token: credentialResponse.credential,
+  });
+  saveTokens(data);
+};
+
+// Apple — Apple JS SDK
+const loginWithApple = async (response) => {
+  const { data } = await api.post('/auth/oauth/apple', {
+    id_token: response.authorization.id_token,
+    full_name: response.user?.name, // first login only
+  });
+  saveTokens(data);
+};
+```
+
+After any login path (email, Google, Apple), call `useFcmToken()` to register device for push.
+
 ---
 
-## 11. Deployment Architecture
+## 12. Deployment Architecture
 
-### 11.1 Deployment Diagram
+### 12.1 Deployment Diagram
 
 ```mermaid
 flowchart LR
@@ -691,7 +957,9 @@ flowchart LR
     GH -->|auto deploy| RENDER["Render — FastAPI"]
     RENDER --> NEON["Neon PostgreSQL"]
     RENDER --> CLD["Cloudinary"]
+    RENDER --> FCM["Firebase FCM"]
     VERCEL -->|API calls| RENDER
+    FCM -->|push| USER
     USER["Browser"] --> VERCEL
 ```
 
@@ -701,9 +969,12 @@ flowchart LR
 | **Render** | Free web service | FastAPI container (sleeps after inactivity) |
 | **Neon** | Free | Managed Postgres, connection string for asyncpg |
 | **Cloudinary** | Free | Image storage (~25 credits/month) |
+| **Firebase** | Spark (free) | FCM push notifications |
+| **Google Cloud Console** | Free | OAuth 2.0 Client ID for Google Sign-In |
+| **Apple Developer** | Free tier for Sign in with Apple | Apple Services ID + key |
 | **GitHub Actions** | Free for public repos | CI on every PR |
 
-### 11.2 Environment Variables
+### 12.2 Environment Variables
 
 **Backend (Render):**
 
@@ -726,12 +997,32 @@ JWT_REFRESH_TOKEN_EXPIRE_DAYS=7
 CLOUDINARY_CLOUD_NAME=xxx
 CLOUDINARY_API_KEY=xxx
 CLOUDINARY_API_SECRET=xxx
+
+# OAuth2 — Google
+GOOGLE_CLIENT_ID=xxx.apps.googleusercontent.com
+
+# OAuth2 — Apple
+APPLE_CLIENT_ID=com.yourapp.service
+APPLE_TEAM_ID=XXXXXXXXXX
+APPLE_KEY_ID=XXXXXXXXXX
+APPLE_PRIVATE_KEY=-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----
+
+# Firebase Admin (FCM) — paste full service account JSON as single line or use Render secret file
+FIREBASE_CREDENTIALS_JSON={"type":"service_account",...}
 ```
 
 **Frontend (Vercel):**
 
 ```bash
 VITE_API_BASE_URL=https://your-api.onrender.com/api/v1
+VITE_GOOGLE_CLIENT_ID=xxx.apps.googleusercontent.com
+VITE_APPLE_CLIENT_ID=com.yourapp.service
+VITE_FIREBASE_API_KEY=xxx
+VITE_FIREBASE_AUTH_DOMAIN=your-project.firebaseapp.com
+VITE_FIREBASE_PROJECT_ID=your-project
+VITE_FIREBASE_MESSAGING_SENDER_ID=xxx
+VITE_FIREBASE_APP_ID=xxx
+VITE_FIREBASE_VAPID_KEY=xxx
 ```
 
 **Local (`.env.example`):**
@@ -743,13 +1034,19 @@ ALLOWED_ORIGINS=["http://localhost:5173"]
 CLOUDINARY_CLOUD_NAME=
 CLOUDINARY_API_KEY=
 CLOUDINARY_API_SECRET=
+GOOGLE_CLIENT_ID=
+APPLE_CLIENT_ID=
+APPLE_TEAM_ID=
+APPLE_KEY_ID=
+APPLE_PRIVATE_KEY=
+FIREBASE_CREDENTIALS_JSON=
 ```
 
 ---
 
-## 12. Docker Setup
+## 13. Docker Setup
 
-### 12.1 Dockerfile (Backend)
+### 13.1 Dockerfile (Backend)
 
 ```dockerfile
 # backend/Dockerfile
@@ -771,7 +1068,7 @@ EXPOSE 8000
 CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]
 ```
 
-### 12.2 docker-compose.yml (Local Dev)
+### 13.2 docker-compose.yml (Local Dev)
 
 ```yaml
 services:
@@ -803,7 +1100,7 @@ volumes:
   pgdata:
 ```
 
-### 12.3 Render Configuration
+### 13.3 Render Configuration
 
 **`backend/render.yaml`** (Blueprint — optional):
 
@@ -829,16 +1126,22 @@ services:
         sync: false
       - key: CLOUDINARY_API_SECRET
         sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: APPLE_CLIENT_ID
+        sync: false
+      - key: FIREBASE_CREDENTIALS_JSON
+        sync: false
 ```
 
 **Manual Render setup:**
 
 1. New **Web Service** → Connect GitHub repo → Root directory: `backend`
 2. Runtime: **Docker**
-3. Add env vars from §11.2
+3. Add env vars from §12.2
 4. Health check path: `/api/v1/health`
 
-### 12.4 Vercel Configuration
+### 13.4 Vercel Configuration
 
 **`frontend/vercel.json`:**
 
@@ -868,7 +1171,7 @@ services:
 
 ---
 
-## 13. CI/CD Setup
+## 14. CI/CD Setup
 
 **`.github/workflows/ci.yml`:**
 
@@ -952,28 +1255,38 @@ No separate deploy job needed if both platforms watch GitHub directly.
 
 ---
 
-## 14. Development Roadmap
+## 15. Development Roadmap
+
+### Sprint 0 — Base Setup (see [backend-base-setup.md](docs/backend-base-setup.md))
+
+| Deliverable | Notes |
+|-------------|-------|
+| Docker Compose | postgres, redis, localstack |
+| FastAPI skeleton | health endpoint, config, Alembic |
+| Integration stubs | `google_oauth.py`, `apple_oauth.py`, `firebase_client.py` |
+| Env placeholders | OAuth + Firebase vars in `.env.example` |
+| justfile | `just up`, `just down`, `just db-upgrade`, etc. |
 
 ### Phase 1 — Backend (6 weeks)
 
 | Week | Focus | Deliverables |
 |------|-------|--------------|
-| **1** | Foundation | FastAPI project, Docker Compose, Alembic, `users` + `roles`, health endpoint |
-| **2** | Auth | Login, refresh, logout, JWT deps, RBAC helpers, pytest auth tests |
+| **1** | Foundation | Base setup commit, `users` + `roles` + `oauth_accounts`, health endpoint |
+| **2** | Auth | Email login, Google/Apple OAuth, JWT deps, RBAC, pytest auth tests |
 | **3** | Admin core | Departments, courses, admin user CRUD, enrollments |
 | **4** | Academic ops | Attendance + marks services, professor guards, grade helper |
-| **5** | Student features | Profile, Cloudinary avatar upload, notifications model |
-| **6** | Polish + deploy | Error handling, OpenAPI docs, deploy to Render + Neon |
+| **5** | Notifications | Notification model, FCM token register, push on mark/attendance events |
+| **6** | Polish + deploy | Profile + Cloudinary upload, deploy Render + Neon + Firebase |
 
 ### Phase 2 — Frontend (5 weeks)
 
 | Week | Focus | Deliverables |
 |------|-------|--------------|
-| **7** | Shell | Vite + TS, AuthContext, Axios client, login, layout |
+| **7** | Shell | Vite + TS, AuthContext, email + OAuth login buttons, layout |
 | **8** | Admin UI | Users, departments, courses tables (TanStack Query) |
-| **9** | Student UI | Profile, marks, attendance pages |
+| **9** | Student UI | Profile, marks, attendance, FCM + notification bell |
 | **10** | Professor UI | Course list, mark entry, attendance forms |
-| **11** | Deploy + polish | Vercel deploy, responsive layout, README demo GIF |
+| **11** | Deploy + polish | Vercel deploy, Firebase SW, responsive layout, README demo |
 
 ### Optional Future Enhancements (post-MVP)
 
@@ -983,22 +1296,23 @@ No separate deploy job needed if both platforms watch GitHub directly.
 
 ---
 
-## 15. Resume-Worthy Project Description
+## 16. Resume-Worthy Project Description
 
 ### One-liner
 
-**College Portal** — Full-stack academic management system with FastAPI, PostgreSQL, JWT RBAC, and React; deployed free on Render, Neon, and Vercel.
+**College Portal** — Full-stack academic management system with FastAPI, PostgreSQL, JWT + OAuth2 (Google/Apple), Firebase FCM, and React; deployed free on Render, Neon, Vercel, and Firebase.
 
 ### Bullet points (resume)
 
 - Built a **REST API with FastAPI** using **async SQLAlchemy 2.0** and **Alembic** migrations on **PostgreSQL (Neon)**.
-- Implemented **JWT authentication** with access/refresh tokens and **role-based access control** (Admin, Student, Professor).
+- Implemented **JWT authentication** with email/password plus **OAuth2 (Google & Apple Sign In)** and **role-based access control**.
+- Integrated **Firebase Cloud Messaging** for push notifications alongside an in-app notification feed.
 - Designed a normalized schema for **departments, courses, enrollments, attendance, and marks** with appropriate indexes and foreign keys.
 - Structured backend as **Router → Service → Database** with **Pydantic v2** validation and dependency injection.
 - Integrated **Cloudinary** for secure profile image uploads via backend-validated multipart endpoints.
 - Developed a **React + TypeScript** SPA with **TanStack Query**, **React Router**, and role-protected routes.
 - Containerized the API with **Docker** and set up **GitHub Actions CI** (pytest, ruff, frontend build).
-- Deployed full stack on **free tiers**: Render (API), Vercel (frontend), Neon (database).
+- Deployed full stack on **free tiers**: Render (API), Vercel (frontend), Neon (database), Firebase (FCM).
 
 ### Interview talking points
 
@@ -1006,7 +1320,9 @@ No separate deploy job needed if both platforms watch GitHub directly.
 2. **How does RBAC work?** JWT carries role; FastAPI dependencies enforce route-level access; services enforce resource ownership.
 3. **Why async SQLAlchemy?** Non-blocking I/O under concurrent requests; FastAPI native async.
 4. **How would you scale this?** Read replicas for reporting, Redis cache for hot reads, background queue for emails — you know the patterns but chose simplicity for MVP.
-5. **Trade-offs you made:** No Celery (sync notifications), single DB (no replica), no audit table (logging instead).
+5. **Trade-offs you made:** No Celery (sync FCM send), single DB (no replica), OAuth tokens verified server-side then exchanged for app JWT.
+6. **How does OAuth work?** Client gets provider ID token → backend verifies with Google/Apple public keys → upserts user → issues own JWT.
+7. **How does FCM work?** Device token stored in DB → notification service writes row + calls Firebase Admin SDK multicast.
 
 ---
 
@@ -1017,10 +1333,13 @@ HTTP endpoint     → app/api/v1/<feature>.py
 SQLAlchemy model  → app/models/<feature>.py
 Pydantic schema   → app/schemas/<feature>.py
 Business logic    → app/services/<feature>_service.py
+OAuth / FCM       → app/integrations/
 Config / JWT      → app/core/
 DB session        → app/db/session.py
 Frontend page     → src/pages/<role>/
 API call          → src/api/<feature>.ts
+Firebase / FCM    → src/lib/firebase.ts + public/firebase-messaging-sw.js
+Base setup plan   → docs/backend-base-setup.md
 ```
 
 ---
