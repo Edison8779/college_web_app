@@ -39,9 +39,11 @@ ps:
 logs *SERVICES:
     {{compose}} logs -f {{SERVICES}}
 
-# Rebuild API image and restart
+# Rebuild API image, sync deps into container venv, and restart
 rebuild:
     {{compose}} up -d --build api
+    {{compose}} exec api uv sync --no-dev
+    {{compose}} restart api
 
 # ── Database (Alembic) ──────────────────────────────────────
 
@@ -115,7 +117,7 @@ setup: env up-infra install db-upgrade
 
 # Hit health endpoint
 health:
-    curl -s {{api_url}}/api/v1/health
+    curl -s {{api_url}}/api/public/health
 
 # Open API docs in browser
 [windows]

@@ -5,7 +5,7 @@ from app.api.deps import get_db
 from app.schemas.health import HealthResponse
 from app.services import health_service
 
-router = APIRouter(tags=["health"])
+router = APIRouter(tags=["public"])
 
 
 @router.get("/health", response_model=HealthResponse)
