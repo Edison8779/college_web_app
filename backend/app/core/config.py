@@ -14,7 +14,12 @@ class Settings(BaseSettings):
 
     environment: Literal["development", "staging", "production"] = "development"
     debug: bool = False
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     allowed_origins: Annotated[list[str], NoDecode] = ["http://localhost:5173"]
+
+    @property
+    def json_logs(self) -> bool:
+        return self.environment == "production"
 
     @field_validator("allowed_origins", mode="before")
     @classmethod

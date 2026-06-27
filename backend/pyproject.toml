@@ -19,6 +19,8 @@ dependencies = [
     "httpx>=0.28.0",
     "google-auth>=2.36.0",
     "firebase-admin>=6.6.0",
+    "structlog>=24.4.0",
+    "scalar-fastapi>=1.8.0",
 ]
 
 [project.optional-dependencies]
