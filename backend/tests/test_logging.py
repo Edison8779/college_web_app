@@ -10,4 +10,3 @@ def test_get_logger_returns_bound_logger():
     logger = get_logger("test")
     assert callable(getattr(logger, "info", None))
     logger.info("test_event", key="value")
-j
