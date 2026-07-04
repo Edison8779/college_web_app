@@ -1,5 +1,9 @@
 from fastapi import APIRouter
 
-router = APIRouter(tags=["admin"])
+from app.api.admin import courses, departments, fees, users
 
-# Mount admin route modules here, e.g. users, departments, courses
+router = APIRouter(tags=["admin"])
+router.include_router(users.router)
+router.include_router(departments.router)
+router.include_router(courses.router)
+router.include_router(fees.router)

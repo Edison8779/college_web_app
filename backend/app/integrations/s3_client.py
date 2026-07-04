@@ -26,3 +26,16 @@ async def check_s3_bucket() -> ServiceStatus:
         return ServiceStatus(status="ok")
     except (ClientError, BotoCoreError) as exc:
         return ServiceStatus(status="error", detail=str(exc))
+
+
+async def upload_bytes(key: str, content: bytes, content_type: str) -> str:
+    client = get_s3_client()
+    client.put_object(
+        Bucket=settings.aws_s3_bucket,
+        Key=key,
+        Body=content,
+        ContentType=content_type,
+    )
+    if settings.aws_endpoint_url:
+        return f"{settings.aws_endpoint_url}/{settings.aws_s3_bucket}/{key}"
+    return f"https://{settings.aws_s3_bucket}.s3.{settings.aws_s3_region}.amazonaws.com/{key}"

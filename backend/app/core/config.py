@@ -74,6 +74,15 @@ class Settings(BaseSettings):
     # Firebase FCM
     firebase_credentials_json: str | None = None
 
+    # Razorpay
+    razorpay_key_id: str | None = None
+    razorpay_key_secret: str | None = None
+    razorpay_webhook_secret: str | None = None
+
+    # Rate limiting
+    rate_limit_enabled: bool = True
+    rate_limit_storage: Literal["redis", "memory"] = "redis"
+
     @property
     def oauth_configured(self) -> bool:
         return bool(self.google_client_id or self.apple_client_id)

@@ -1,5 +1,8 @@
 import json
 
+import firebase_admin
+from firebase_admin import credentials, messaging
+
 from app.core.config import get_settings
 from app.schemas.health import ServiceStatus
 
@@ -22,15 +25,26 @@ def check_firebase_config() -> ServiceStatus:
 
 
 def get_firebase_app():
-    """Sprint 5: firebase_admin.initialize_app(credential=...)"""
     global _firebase_app
     if not is_configured():
         return None
-    raise NotImplementedError("Firebase init — implement in Sprint 5")
+    if _firebase_app is None:
+        cred_dict = json.loads(settings.firebase_credentials_json)
+        cred = credentials.Certificate(cred_dict)
+        _firebase_app = firebase_admin.initialize_app(cred)
+    return _firebase_app
 
 
 async def send_push(tokens: list[str], title: str, body: str, data: dict | None = None) -> None:
-    """Sprint 5: messaging.send_multicast via Firebase Admin SDK."""
     if not tokens or not is_configured():
         return
-    raise NotImplementedError("FCM send — implement in Sprint 5")
+    get_firebase_app()
+    message = messaging.MulticastMessage(
+        notification=messaging.Notification(title=title, body=body),
+        data={k: str(v) for k, v in (data or {}).items()},
+        tokens=tokens,
+    )
+    try:
+        messaging.send_each_for_multicast(message)
+    except Exception:
+        pass
